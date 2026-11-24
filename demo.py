@@ -1,60 +1,120 @@
-"""Local image upload demo. Run: python demo.py."""
+# -*- coding: utf-8 -*-
+"""钢材表面缺陷初筛 Demo（Grad-CAM 可视化版）。运行: python demo.py"""
 from pathlib import Path
 
 from flask import Flask, render_template_string, request
 from PIL import Image, UnidentifiedImageError
 import torch
 
-from predict import WEIGHT_FILE, checkpoint_exists, predict
+from visualize import analyze
 
-ROOT = Path(__file__).resolve().parent
-NAMES = dict(Cr='龟裂', In='夹杂', Pa='斑块', PS='麻点', RS='轧入氧化皮', Sc='划痕')
 app = Flask(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024
+
 PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>钢材表面缺陷初筛</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#eef2f3;color:#172e37;font:16px/1.65 'Microsoft YaHei',sans-serif}
-main{max-width:680px;margin:7vh auto;padding:36px;background:white;border-top:6px solid #00746c;border-radius:10px}
-h1{margin:0;font-size:30px}p{color:#475f67}label,input,button{display:block;margin:12px 0}
-button{background:#006a62;color:white;border:0;border-radius:6px;padding:11px 20px;font:inherit;cursor:pointer}
-li{padding:5px 0}meter{width:45%;margin:0 12px}.error{color:#a12621}
-@media(max-width:720px){main{margin:20px;padding:22px}}
-</style><main>
-<h1>钢材表面缺陷初筛</h1>
-<p>上传一张热轧钢材表面照片，查看六种缺陷的模型评分。</p>
-<form method="post" enctype="multipart/form-data">
-<label for="image">选择图片（PNG、JPEG、BMP，最大 8 MB）</label>
-<input type="file" id="image" name="image" accept=".png,.jpeg,.jpg,.bmp" required>
-<button>识别缺陷</button></form>
-{% if error %}<p class="error" role="alert">{{error}}</p>{% endif %}
-{% if scores %}<h2>预测类别 · {{scores[0][0]}}</h2><ol aria-label="各类别模型评分">
-{% for name,score in scores %}<li>{{name}} <meter min="0" max="1" value="{{score}}"></meter> {{'%.1f'|format(score*100)}}%</li>{% endfor %}
-</ol>{% endif %}
-<p>模型只涵盖六类已知缺陷。请结合人工复核完成质检。</p>
-</main></html>"""
+*{box-sizing:border-box}
+body{margin:0;background:#eef2f3;color:#172e37;font:15px/1.55 'Microsoft YaHei',sans-serif}
+.wrap{max-width:1080px;margin:0 auto;padding:22px 26px 30px}
+header{border-top:6px solid #00746c;background:#fff;border-radius:10px;padding:18px 24px;margin-bottom:14px}
+h1{margin:0;font-size:26px;letter-spacing:.5px}
+.sub{margin:4px 0 0;color:#5b7078;font-size:13px}
+.card{background:#fff;border-radius:10px;padding:18px 22px;margin-bottom:14px}
+.upload{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+input[type=file]{font:inherit;font-size:14px}
+button{background:#006a62;color:#fff;border:0;border-radius:6px;padding:10px 22px;font:inherit;cursor:pointer;white-space:nowrap}
+button:hover{background:#00746c}
+.error{color:#a12621;margin:10px 0 0;font-size:14px}
+.result-head{display:flex;align-items:baseline;gap:14px;border-bottom:1px solid #e3e9ea;padding-bottom:12px;margin-bottom:16px;flex-wrap:wrap}
+.pred{font-size:30px;font-weight:700;color:#006a62}
+.conf{font-size:17px;color:#a1401c;font-weight:600}
+.tag{margin-left:auto;background:#eef5f4;color:#006a62;border:1px solid #cfe2df;border-radius:20px;padding:4px 12px;font-size:12px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+figure{margin:0}
+figure img{width:100%;display:block;border:1px solid #dfe7e8;border-radius:7px;background:#f6f8f8}
+figcaption{font-size:13px;color:#4a6169;margin-top:6px;text-align:center}
+.scores{margin-top:16px;border-top:1px solid #e3e9ea;padding-top:14px}
+.scores h2{font-size:15px;margin:0 0 10px;color:#31474e}
+.row{display:flex;align-items:center;gap:10px;margin:6px 0}
+.row .nm{width:82px;font-size:14px;flex:none}
+.bar{flex:1;height:15px;background:#eef2f2;border-radius:8px;overflow:hidden}
+.bar i{display:block;height:100%;background:#9db9b6;border-radius:8px}
+.row.top .bar i{background:#006a62}
+.row.top .nm{font-weight:700;color:#006a62}
+.val{width:60px;text-align:right;font-size:13px;font-variant-numeric:tabular-nums;flex:none}
+.note{margin:14px 0 0;padding:10px 14px;background:#fbf7ea;border-left:3px solid #d8a83a;color:#6b5a2c;font-size:12.5px;line-height:1.6}
+footer{color:#7b8f95;font-size:12px;text-align:center;padding:4px 0 0}
+@media(max-width:760px){.grid3{grid-template-columns:1fr 1fr}.wrap{padding:14px}}
+</style>
+<div class="wrap">
+<header>
+  <h1>钢材表面缺陷初筛</h1>
+  <p class="sub">上传一张热轧钢材表面照片 · 输出缺陷类别、六类评分与模型关注区域可视化</p>
+</header>
+
+<div class="card">
+  <form class="upload" method="post" enctype="multipart/form-data">
+    <input type="file" id="image" name="image" accept=".png,.jpeg,.jpg,.bmp" required>
+    <button>识别缺陷</button>
+    <span style="color:#7b8f95;font-size:12.5px">支持 PNG / JPEG / BMP，最大 8 MB · 可试 examples 目录里的样例图</span>
+  </form>
+  {% if error %}<p class="error">{{error}}</p>{% endif %}
+</div>
+
+{% if scores %}
+<div class="card">
+  <div class="result-head">
+    <span class="pred">{{scores[0][0]}}</span>
+    <span class="conf">{{'%.2f'|format(scores[0][1]*100)}}%</span>
+    <span class="tag">ResNet18 · 六分类整图识别 · 疑似区域 {{n_boxes}} 处</span>
+  </div>
+
+  <div class="grid3">
+    <figure><img src="{{orig}}" alt="原图"><figcaption>上传原图</figcaption></figure>
+    <figure><img src="{{marked}}" alt="疑似区域"><figcaption>疑似缺陷区域（自动框选）</figcaption></figure>
+    <figure><img src="{{heat}}" alt="热力图"><figcaption>Grad-CAM 类激活热力图</figcaption></figure>
+  </div>
+
+  <div class="scores">
+    <h2>六类模型评分</h2>
+    {% for name,score,top in scores %}
+    <div class="row {% if top %}top{% endif %}">
+      <span class="nm">{{name}}</span>
+      <span class="bar"><i style="width:{{'%.2f'|format(score*100)}}%"></i></span>
+      <span class="val">{{'%.2f'|format(score*100)}}%</span>
+    </div>
+    {% endfor %}
+  </div>
+
+  <p class="note">说明：本系统为<strong>整图分类</strong>模型，不具备目标检测能力。热力图与方框来自 Grad-CAM 类激活响应，表示模型判定时所关注的区域，属于<strong>可解释性可视化</strong>，并非像素级缺陷标注。实际质检请结合人工复核。</p>
+</div>
+{% endif %}
+
+<footer>NEU-CLS · ResNet18 · 模型仅涵盖六类已知缺陷</footer>
+</div></html>"""
 
 @app.errorhandler(413)
 def too_large(_):
-    return render_template_string(PAGE, error='文件超过 8 MB。', scores=None), 413
+    return render_template_string(PAGE, error='文件超过 8 MB。',
+                                  scores=None, orig=None, marked=None, heat=None, n_boxes=0), 413
 
 @app.route('/', methods=['GET', 'POST'])
 def index():
-    scores, error, status = None, None, 200
+    ctx = dict(scores=None, error=None, orig=None, marked=None, heat=None, n_boxes=0)
+    status = 200
     if request.method == 'POST':
         uploaded = request.files.get('image')
-        weights = WEIGHT_FILE
         if not uploaded or not uploaded.filename:
-            error, status = '请选择图片。', 400
-        elif not checkpoint_exists(weights):
-            error, status = '未找到训练权重。', 503
+            ctx['error'], status = '请选择图片。', 400
         else:
             try:
-                scores = [(NAMES[key], score) for key, score in predict(uploaded.stream, weights).items()]
+                scores, o, m, h, n = analyze(uploaded.stream)
+                ctx = dict(scores=scores, error=None, orig=o, marked=m, heat=h, n_boxes=n)
             except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
-                error, status = '无法读取图片，请更换文件。', 400
-    return render_template_string(PAGE, scores=scores, error=error), status
+                ctx['error'], status = '无法读取图片，请更换文件。', 400
+    return render_template_string(PAGE, **ctx), status
 
 if __name__ == '__main__':
     torch.set_num_threads(4)

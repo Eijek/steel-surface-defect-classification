@@ -17,14 +17,16 @@
 
 ## 本地演示
 
-使用 Python 3.14。先从 [模型下载页](https://github.com/Eijek/steel-surface-defect-classification/releases/tag/v1.0.0) 下载 `resnet18-strict-augmented.pt`，放在 `demo.py` 同一目录，再安装依赖并启动。推理可在 CPU 上运行。
+使用 Python 3.14。先从 [模型下载页](https://github.com/Eijek/steel-surface-defect-classification/releases/tag/v1.0.0) 下载 `resnet18-strict-augmented.pt`，放在 `demo.py` 同一目录（仓库自带的分片权重 `resnet18-weights-part*.bin` 也会被自动识别），再安装依赖并启动。推理可在 CPU 上运行。
 
 ```powershell
 python -m pip install -r requirements.txt
 python demo.py
 ```
 
-打开 http://127.0.0.1:7860，上传 PNG、JPEG 或 BMP 图像。可使用从 NEU-CLS 原始归档中提取的 `Sc_1.bmp` 体验。页面显示预测类别及六类评分。
+打开 http://127.0.0.1:7860，上传 PNG、JPEG 或 BMP 图像。可使用从 NEU-CLS 原始归档中提取的 `Sc_1.bmp` 体验。页面显示预测类别、六类评分，以及 **Grad-CAM 可解释性可视化**：模型关注区域热力图与疑似缺陷区域自动框选。
+
+> 说明：本项目为整图分类模型，不具备目标检测能力。热力图与方框来自 Grad-CAM 类激活响应，表示模型判定时所关注的区域，属于可解释性分析，并非像素级缺陷标注。
 
 ## 复现实验
 
