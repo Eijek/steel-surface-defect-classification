@@ -1,15 +1,23 @@
 # -*- coding: utf-8 -*-
 """钢材表面缺陷初筛 Demo（Grad-CAM 可视化版）。运行: python demo.py"""
-from pathlib import Path
+import sys
+import webbrowser
 
 from flask import Flask, render_template_string, request
 from PIL import Image, UnidentifiedImageError
 import torch
 
 from visualize import analyze
+from live_training import training
+from experiment_ui import experiment, active
 
 app = Flask(__name__)
+app.register_blueprint(training)
+app.register_blueprint(experiment)
+app.context_processor(lambda: {"selected_model": active["name"]})
 app.config['MAX_CONTENT_LENGTH'] = 8 * 1024 * 1024
+LOCAL_HOST = '::1'
+LOCAL_PORT = 7861
 
 PAGE = """<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -21,6 +29,21 @@ body{margin:0;background:#eef2f3;color:#172e37;font:15px/1.55 'Microsoft YaHei',
 header{border-top:6px solid #00746c;background:#fff;border-radius:10px;padding:18px 24px;margin-bottom:14px}
 h1{margin:0;font-size:26px;letter-spacing:.5px}
 .sub{margin:4px 0 0;color:#5b7078;font-size:13px}
+.training-link{display:inline-block;margin-top:10px;color:#006a62;font-weight:700}
+.app-nav{position:fixed;inset:0 auto 0 0;width:190px;background:#10242c;color:#fff;padding:26px 18px;display:flex;flex-direction:column;gap:20px}
+.app-nav a{color:#d6e7e9;text-decoration:none}
+.app-nav small{margin-top:auto;font-size:12px;line-height:1.8;color:#a4bec5}
+body{padding-left:190px}
+.sample-gallery{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin:20px 0}
+.sample-gallery img{width:100%;aspect-ratio:1;object-fit:contain}
+.sample-gallery figure{margin:0;min-width:0}
+section[id],header[id]{scroll-margin-top:16px}
+pre{white-space:pre-wrap;background:#10242c;color:#d6e7e9;padding:18px;max-height:380px;overflow:auto}
+.model-table{overflow:auto}
+.model-table table{width:100%;border-collapse:collapse}
+.model-table th,.model-table td{text-align:left;padding:12px 6px;border-bottom:1px solid #dce5e7}
+.model-table a{color:#006a62}
+@media(max-width:900px){body{padding-left:0}.app-nav{position:static;width:auto;flex-direction:row;flex-wrap:wrap;gap:14px}.app-nav small{width:100%}.sample-gallery{grid-template-columns:repeat(3,1fr)}}
 .card{background:#fff;border-radius:10px;padding:18px 22px;margin-bottom:14px}
 .upload{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 input[type=file]{font:inherit;font-size:14px}
@@ -49,9 +72,12 @@ footer{color:#7b8f95;font-size:12px;text-align:center;padding:4px 0 0}
 @media(max-width:760px){.grid3{grid-template-columns:1fr 1fr}.wrap{padding:14px}}
 </style>
 <div class="wrap">
-<header>
+{% include 'experiment_ui.html' %}
+<header id="recognition">
   <h1>钢材表面缺陷初筛</h1>
   <p class="sub">上传一张热轧钢材表面照片 · 输出缺陷类别、六类评分与模型关注区域可视化</p>
+  <a class="training-link" href="#live-training">现场 GPU 训练 ↓</a>
+  <p class="active-model">当前模型 {{ selected_model }}</p>
 </header>
 
 <div class="card">
@@ -92,6 +118,8 @@ footer{color:#7b8f95;font-size:12px;text-align:center;padding:4px 0 0}
 </div>
 {% endif %}
 
+{% include 'live_training.html' %}
+{% include 'model_manager.html' %}
 <footer>NEU-CLS · ResNet18 · 模型仅涵盖六类已知缺陷</footer>
 </div></html>"""
 
@@ -118,4 +146,13 @@ def index():
 
 if __name__ == '__main__':
     torch.set_num_threads(4)
-    app.run(host='127.0.0.1', port=7860)
+    if '--open-browser' in sys.argv:
+        from werkzeug.serving import make_server
+
+        with make_server(LOCAL_HOST, LOCAL_PORT, app, threaded=True) as server:
+            url = f'http://[{LOCAL_HOST}]:{LOCAL_PORT}/'
+            print(f'服务已启动：{url}。请保持此窗口打开。', flush=True)
+            webbrowser.open(url)
+            server.serve_forever()
+    else:
+        app.run(host=LOCAL_HOST, port=LOCAL_PORT)

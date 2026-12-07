@@ -10,6 +10,7 @@ from torchvision import models, transforms as T
 
 ROOT = Path(__file__).resolve().parent
 CLASSES = ['Cr', 'In', 'Pa', 'PS', 'RS', 'Sc']
+BATCH_SIZE = 32
 def transform(augment=False):
     ops = [T.Resize((128, 128))]
     if augment:
@@ -56,15 +57,18 @@ def prepare(seed):
     return rows, duplicates
 
 def metrics(model, loader, device, predictions=None):
-    model.eval(); cm = torch.zeros(6,6,dtype=torch.int64)
+    model.eval(); cm = torch.zeros(6,6,dtype=torch.int64); loss_sum = 0; count = 0
     with torch.no_grad():
         for x,y in loader:
-            pred=model(x.to(device)).argmax(1).cpu()
+            logits = model(x.to(device))
+            loss_sum += torch.nn.functional.cross_entropy(logits, y.to(device), reduction="sum").item()
+            count += len(y)
+            pred = logits.argmax(1).cpu()
             cm += torch.bincount(y*6+pred,minlength=36).reshape(6,6)
             if predictions is not None:
                 predictions.extend(pred.tolist())
     c=cm.float(); f1=2*c.diag()/(c.sum(0)+c.sum(1)).clamp_min(1)
-    return dict(accuracy=float(c.diag().sum()/c.sum()),macro_f1=float(f1.mean()),per_class_f1=f1.tolist(),confusion_matrix=cm.tolist())
+    return dict(loss=loss_sum / max(count, 1), accuracy=float(c.diag().sum()/c.sum()),macro_f1=float(f1.mean()),per_class_f1=f1.tolist(),confusion_matrix=cm.tolist())
 
 def load_checkpoint(path, device='cpu'):
     # Older local runs stored the torch version as a TorchVersion string subclass.
@@ -97,9 +101,17 @@ def main():
     ap.add_argument('--smoke', action='store_true')
     ap.add_argument('--evaluate', action='store_true')
     ap.add_argument('--require-cuda', action='store_true')
+    ap.add_argument('--live-monitor', action='store_true', help='Emit live batch counts and report test metrics per epoch.')
     ap.add_argument('--split-manifest', type=Path)
     ap.add_argument('--output-dir', type=Path)
+    ap.add_argument('--batch-size', type=int, choices=[8, 16, 32, 64], default=32)
+    ap.add_argument('--lr', type=float, default=1e-4)
+    ap.add_argument('--weight-decay', type=float, default=1e-4)
+    ap.add_argument('--optimizer', choices=['AdamW', 'Adam', 'SGD'], default='AdamW')
+    ap.add_argument('--resume', action='store_true')
     a = ap.parse_args()
+    if not 0 < a.lr <= 0.1 or not 0 <= a.weight_decay <= 1:
+        ap.error("Invalid learning rate or weight decay")
     if a.epochs < 1:
         ap.error('--epochs must be at least 1')
     torch.set_num_threads(4); random.seed(a.seed); np.random.seed(a.seed); torch.manual_seed(a.seed)
@@ -115,9 +127,9 @@ def main():
     if a.evaluate:
         evaluate_saved(out,device)
         return
-    model=models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+    model=models.resnet18(weights=None if a.resume else models.ResNet18_Weights.DEFAULT)
     model.fc=torch.nn.Linear(model.fc.in_features,6); model.to(device)
-    opt=torch.optim.AdamW(model.parameters(),lr=1e-4,weight_decay=1e-4)
+    opt=getattr(torch.optim, a.optimizer)(model.parameters(),lr=a.lr,weight_decay=a.weight_decay)
     if a.smoke:
         x=torch.rand(2,3,128,128,device=device); y=torch.tensor([0,1],device=device)
         loss=torch.nn.functional.cross_entropy(model(x),y); loss.backward(); opt.step()
@@ -141,27 +153,72 @@ def main():
     out.mkdir(parents=True,exist_ok=True)
     (out/'split.json').write_text(json.dumps(rows,indent=2),encoding='utf-8')
     (out/'duplicates.json').write_text(json.dumps(duplicates,indent=2),encoding='utf-8')
-    loaders={s:DataLoader(Images([r for r in rows if r['split']==s],a.augment and s=='train'),batch_size=32,shuffle=s=='train',num_workers=0,generator=torch.Generator().manual_seed(a.seed)) for s in ['train','val']}
+    loaders={s:DataLoader(Images([r for r in rows if r['split']==s],a.augment and s=='train'),batch_size=a.batch_size,shuffle=s=='train',num_workers=0,generator=torch.Generator().manual_seed(a.seed)) for s in ['train','val']}
+    if a.live_monitor:
+        loaders['test'] = DataLoader(Images([r for r in rows if r['split'] == 'test']), batch_size=a.batch_size)
     config=dict(seed=a.seed,epochs=a.epochs,augment=a.augment,device=device,
                 gpu=gpu,cuda=torch.version.cuda,torch=str(torch.__version__),
                 torchvision=str(torchvision.__version__),python=sys.version.split()[0],
-                classes=CLASSES,image_size=128,lr=1e-4,pretrained='ImageNet ResNet18',
+                classes=CLASSES,image_size=128,lr=a.lr,batch_size=a.batch_size,optimizer=a.optimizer,weight_decay=a.weight_decay,pretrained='ImageNet ResNet18',
                 selection='validation macro F1',
                 split_policy='provided manifest' if a.split_manifest else 'random stratified')
     (out/'config.json').write_text(json.dumps(config,indent=2),encoding='utf-8')
-    best=-1; history=[]
-    for epoch in range(a.epochs):
-        model.train(); total=0
-        for x,y in loaders['train']:
-            opt.zero_grad(); loss=torch.nn.functional.cross_entropy(model(x.to(device)),y.to(device)); loss.backward(); opt.step(); total+=loss.item()*len(y)
+    best=-1; history=[]; first_epoch=0
+    if a.resume:
+        saved = load_checkpoint(out/'checkpoint.pt')
+        if saved['config'] != config:
+            ap.error('Resume configuration must match checkpoint')
+        model.load_state_dict(saved['state_dict'])
+        opt.load_state_dict(saved['optimizer'])
+        history = saved['history']; first_epoch = saved['epoch']; best = saved['best']
+        random.setstate(saved['python_rng'])
+        np.random.set_state((saved['numpy_rng'][0], np.array(saved['numpy_rng'][1],dtype=np.uint32), *saved['numpy_rng'][2:]))
+        torch.set_rng_state(saved['torch_rng'])
+        if device == 'cuda': torch.cuda.set_rng_state_all(saved['cuda_rng'])
+        loaders['train'].generator.set_state(saved['loader_rng'])
+        for record in history: print(json.dumps(record), flush=True)
+    train_loader = loaders['train']
+    for epoch in range(first_epoch, a.epochs):
+        model.train()
+        total = 0
+        seen_images = 0; correct = 0
+        for batch, (x, y) in enumerate(train_loader, start=1):
+            batch_images = len(y)
+            opt.zero_grad()
+            logits = model(x.to(device))
+            loss = torch.nn.functional.cross_entropy(logits,y.to(device))
+            loss.backward(); opt.step(); total+=loss.item()*batch_images
+            correct += int((logits.argmax(1).cpu() == y).sum())
+            seen_images += batch_images
+            if a.live_monitor:
+                progress = dict(epoch=epoch + 1, batch=batch, batches=len(train_loader),
+                                batch_images=batch_images, seen_images=seen_images,
+                                total_images=len(train_loader.dataset))
+                print('BATCH', json.dumps(progress), flush=True)
         val=metrics(model,loaders['val'],device)
-        record=dict(epoch=epoch+1,train_loss=total/len(loaders['train'].dataset),validation=val); history.append(record); print(json.dumps(record),flush=True)
-        (out/'history.json').write_text(json.dumps(history,indent=2),encoding='utf-8')
         if val['macro_f1']>best:
             best=val['macro_f1']
             pending=out/'best.pt.tmp'
             torch.save(dict(state_dict=model.state_dict(),config=config,epoch=epoch+1),pending)
             pending.replace(out/'best.pt')
+        record = dict(epoch=epoch + 1, train_loss=total / seen_images, train_accuracy=correct / seen_images, validation=val)
+        if a.live_monitor:
+            record.update(train_images=seen_images, batches=len(train_loader), last_batch_images=batch_images,
+                          test_preview=metrics(model, loaders['test'], device))
+        history.append(record)
+        print(json.dumps(record), flush=True)
+        (out/'history.json').write_text(json.dumps(history,indent=2),encoding='utf-8')
+        rng = np.random.get_state()
+        checkpoint = dict(state_dict=model.state_dict(), optimizer=opt.state_dict(), config=config,
+                          epoch=epoch+1, best=best, history=history, python_rng=random.getstate(),
+                          numpy_rng=(rng[0],rng[1].tolist(),*rng[2:]), torch_rng=torch.get_rng_state(),
+                          cuda_rng=torch.cuda.get_rng_state_all() if device=='cuda' else [],
+                          loader_rng=train_loader.generator.get_state())
+        pending=out/'checkpoint.pt.tmp'
+        torch.save(checkpoint,pending);pending.replace(out/'checkpoint.pt')
+        if (out/'stop.request').exists():
+            print('STOPPED', flush=True)
+            return
     evaluate_saved(out,device)
 
 if __name__=='__main__': main()

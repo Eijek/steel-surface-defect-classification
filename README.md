@@ -15,18 +15,41 @@
 
 [实验报告](工业表面缺陷分类实验报告.pdf) · [结果复核](实验结果复核.pdf) · [训练曲线](strict-learning.png) · [混淆矩阵](strict-confusion.png)
 
-## 本地演示
+## 实验管理与本地演示
 
-使用 Python 3.14。先从 [模型下载页](https://github.com/Eijek/steel-surface-defect-classification/releases/tag/v1.0.0) 下载 `resnet18-strict-augmented.pt`，放在 `demo.py` 同一目录（仓库自带的分片权重 `resnet18-weights-part*.bin` 也会被自动识别），再安装依赖并启动。推理可在 CPU 上运行。
+本次更新增加数据管理、模型配置、训练管理、模型管理和推理预测五个入口。
+数据页展示六类训练样例及增强预览，模型页展示 ResNet18 参数量和结构。
+训练页可配置 1–100 轮、批大小、学习率、权重衰减和 AdamW/Adam/SGD，
+实时显示批次图片数、训练/验证损失、训练/验证准确率和验证/测试 F1。
+最佳权重按验证集宏平均 F1 选择，逐轮测试指标用于演示观察。
+支持轮次边界停止、保存模型与优化器及随机数状态、从检查点续训。
+模型列表提供加载与下载，选择模型后上传识别会使用对应权重。
+识别结果包含六类评分及 Grad-CAM 关注区域。
+
+使用 Python 3.14。从 [模型发布页](https://github.com/Eijek/steel-surface-defect-classification/releases/tag/v1.0.0)
+下载 `resnet18-strict-augmented.pt` 放在 `demo.py` 同目录。
+按下文数据说明解压 NEU-CLS 到 `data/NEU-CLS/`，保留仓库中的 `strict_split.json`。
 
 ```powershell
 python -m pip install -r requirements.txt
-python demo.py
+python demo.py --open-browser
 ```
 
-打开 http://127.0.0.1:7860，上传 PNG、JPEG 或 BMP 图像。可使用从 NEU-CLS 原始归档中提取的 `Sc_1.bmp` 体验。页面显示预测类别、六类评分，以及 **Grad-CAM 可解释性可视化**：模型关注区域热力图与疑似缺陷区域自动框选。
+打开 http://[::1]:7861/ 。现场训练需要 NVIDIA GPU 和 CUDA 版 PyTorch。
+在上述环境中安装兼容的 CUDA 构建可使用：
 
-> 说明：本项目为整图分类模型，不具备目标检测能力。热力图与方框来自 Grad-CAM 类激活响应，表示模型判定时所关注的区域，属于可解释性分析，并非像素级缺陷标注。
+```powershell
+python -m pip install --force-reinstall torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cu128
+```
+
+本机实测环境为 RTX 4060 Laptop GPU、PyTorch 2.11.0+cu128、TorchVision 0.26.0+cu128。
+本次实测包括 16 张/批、3 轮增强训练、停止与续训、模型加载后识别。
+较早的正式对照实验使用 CUDA 12.4，报告中的 97.41% / 98.52% 对应该组记录。
+现场实验结果按各次配置独立保存在 `live-runs/<实验编号>/`。
+服务重启恢复最近一次完整或可续训实验，识别默认加载正式增强模型。
+
+此版本采用 ResNet18 和固定的严格划分，保留模型选择与推理结果可追溯性。
+Grad-CAM 热力图和方框用于解释模型关注区域，整图分类能力与缺陷定位能力应分别评估。
 
 ## 复现实验
 

@@ -7,6 +7,7 @@
 """
 import base64
 import io
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -40,6 +41,8 @@ def _font(size):
 
 # ---------- 模型缓存 ----------
 _MODEL = None
+_MODEL_LOCK = threading.RLock()
+_ACTIVE_PATH = None
 
 def _locate_weights():
     """自适应定位权重：优先正式采用的严格复跑有增强权重，其次本地 runs。"""
@@ -65,7 +68,7 @@ def _get_model():
     global _MODEL
     if _MODEL is not None:
         return _MODEL
-    ckpt = load_checkpoint(_locate_weights())
+    ckpt = load_checkpoint(_ACTIVE_PATH or _locate_weights())
     m = models.resnet18(weights=None)
     m.fc = torch.nn.Linear(m.fc.in_features, len(CLASSES))
     m.load_state_dict(ckpt['state_dict'])
@@ -188,7 +191,7 @@ def _render(orig_rgb, cam, boxes, label, conf):
             d.text((r[0] + 6, ty + 1), tag, fill='white', font=f)
     return plain, overlay
 
-def analyze(image_stream):
+def _analyze(image_stream):
     """返回 (scores list, orig_b64, marked_b64, heat_b64, n_boxes)。"""
     model = _get_model()
     im = Image.open(image_stream)
@@ -206,3 +209,18 @@ def analyze(image_stream):
     marked, overlay = _render(rgb, cam, boxes, NAMES[CLASSES[top]], conf)
     return scores, _to_b64(rgb.resize((DISPLAY, DISPLAY), Image.LANCZOS)), \
            _to_b64(marked), _to_b64(overlay), len(boxes)
+
+
+def analyze(image_stream):
+    with _MODEL_LOCK:
+        return _analyze(image_stream)
+
+
+def select_model(path):
+    global _MODEL, _ACTIVE_PATH
+    ckpt=load_checkpoint(path)
+    model=models.resnet18(weights=None)
+    model.fc=torch.nn.Linear(model.fc.in_features,len(CLASSES))
+    model.load_state_dict(ckpt['state_dict']); model.eval()
+    with _MODEL_LOCK:
+        _MODEL=model; _ACTIVE_PATH=path
