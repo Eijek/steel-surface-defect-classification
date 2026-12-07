@@ -1,0 +1,252 @@
+<style>
+  .live-training{box-sizing:border-box;color-scheme:dark;background:#080808;color:#f5f3ee;font-family:"Microsoft YaHei",sans-serif;max-width:1180px;margin:20px auto 14px;padding:30px 28px;border-radius:10px;scroll-margin-top:16px}
+  .live-training nav{display:flex;justify-content:space-between;gap:16px;color:#c2c0bc}
+  .live-training a{color:inherit}
+  .live-training .training-tag{font:700 15px Consolas,monospace;letter-spacing:.22em;color:#ef4352}
+  .live-training h2{font-size:clamp(30px,5vw,48px);margin:14px 0 6px;font-weight:500}
+  .live-training p{color:#c2c0bc}
+  .live-training .controls{margin:26px 0 20px;display:flex;gap:16px;align-items:end;flex-wrap:wrap}
+  .live-training label{display:grid;gap:6px;color:#c2c0bc}
+  .live-training :is(button,select){font:inherit;padding:9px 14px}
+  .live-training button{background:#ef4352;color:#080808;font-weight:700;border:1px solid #ef4352;cursor:pointer}
+  .live-training button:hover{background:#ff6876}
+  .live-training button:disabled{opacity:.55;cursor:default}
+  .live-training input{max-width:115px;background:#161616;border:1px solid #555;color:#fff;font:inherit;padding:9px}
+  .live-training select{background:#161616;border:1px solid #555}
+  .live-training .progress{display:grid;gap:10px;border-top:1px solid #444;padding:14px 0 24px}
+  .live-training progress{width:100%;height:8px;accent-color:#ef4352}
+  .live-training .training-grid{display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);gap:24px;align-items:start}
+  .live-training .plots{display:grid;gap:18px;min-width:0}
+  .live-training figure{margin:0;border-top:1px solid #444;padding-top:14px;min-width:0}
+  .live-training svg{width:100%;max-height:290px;display:block}
+  .live-training figcaption{font-size:18px;color:#f5f3ee;text-align:left}
+  .live-training .legend,.live-training #batch-status{color:#c2c0bc;font-size:13px}
+  .live-training .legend{display:flex;flex-wrap:wrap;gap:8px 16px;margin:5px 0}
+  .live-training .legend i{display:inline-block;width:25px;border-top:2px solid #ef4352;vertical-align:middle;margin-right:6px}
+  .live-training .legend .test-line{border-top:2px dashed #8ccefb}
+  .live-training .dataset{border-top:1px solid #444;padding-top:12px;min-width:0}
+  .live-training h3{margin:0;font-size:18px;font-weight:500}
+  .live-training table{width:100%;border-collapse:collapse;margin:12px 0;font-variant-numeric:tabular-nums}
+  .live-training :is(th,td){padding:6px 4px;border-bottom:1px solid #363636;text-align:right}
+  .live-training :is(th,td):first-child{text-align:left}
+  .live-training thead{color:#c2c0bc;font-size:13px}
+  .live-training tbody th{font-weight:400}
+  .live-training small{color:#c2c0bc}
+  .live-training details{margin-top:14px;color:#c2c0bc}
+  .live-training details summary{cursor:pointer}
+  .live-training #result{color:#f5f3ee;border-top:1px solid #444;padding-top:15px}
+  @media(max-width:700px){.live-training .training-grid{grid-template-columns:1fr}.live-training{padding:25px 17px}}
+</style>
+<section class="live-training" id="live-training" aria-labelledby="training-title">
+  <span class="training-tag">NEU-CLS / RESNET18</span>
+  <h2 id="training-title">现场 GPU 训练</h2>
+  <p>启动本机 CUDA 训练，实时查看批次进度，每轮更新训练损失与验证、测试集 F1。</p>
+  <form id="controls" class="controls">
+    <label>训练组<select id="group"><option value="augmented">有增强</option><option value="baseline">无增强</option></select></label>
+    <label>训练轮数<input id="epochs" type="number" min="1" max="100" value="10" required></label>
+    <label>批大小<select id="batch-size"><option>8</option><option>16</option><option selected>32</option><option>64</option></select></label>
+    <label>学习率<input id="lr" type="number" min="0.000001" max="0.1" step="any" value="0.0001" required></label>
+    <label>权重衰减<input id="weight-decay" type="number" min="0" max="1" step="any" value="0.0001" required></label>
+    <label>优化器<select id="optimizer"><option>AdamW</option><option>Adam</option><option>SGD</option></select></label>
+    <button id="start" type="submit">启动 GPU 训练</button>
+  </form>
+  <button id="stop" type="button" hidden>本轮结束后停止</button> <button id="resume" type="button" hidden>从检查点继续</button>
+  <div class="progress">
+    <div id="state" role="status">等待启动</div>
+    <progress id="progress" value="0" max="10" aria-label="训练完成轮数"></progress>
+    <div id="batch-status">启动后显示当前批次的图片数量。</div>
+  </div>
+  <div class="training-grid">
+    <div class="plots">
+      <figure><figcaption>训练与验证损失 <span id="loss-value"></span></figcaption><div class="legend"><span><i></i>训练</span><span><i class="test-line"></i>验证</span></div><svg id="loss" viewBox="0 0 510 260" role="img" aria-label="逐轮训练损失"></svg></figure>
+      <figure>
+        <figcaption>逐轮宏平均 F1</figcaption>
+        <div class="legend"><span><i></i>验证集 <span id="f1-value"></span></span><span><i class="test-line"></i>测试集 <span id="test-f1-value"></span></span></div>
+        <svg id="f1" viewBox="0 0 510 260" role="img" aria-label="逐轮验证集与测试集宏平均 F1"></svg>
+        <small>测试曲线用于观察，按验证集宏平均 F1 选权重。</small>
+      </figure>
+    <figure><figcaption>训练与验证准确率</figcaption><div class="legend"><span><i></i>训练</span><span><i class="test-line"></i>验证</span></div><svg id="accuracy" viewBox="0 0 510 260" role="img" aria-label="逐轮训练与验证准确率"></svg></figure>
+    </div>
+    <aside class="dataset" aria-labelledby="dataset-title">
+      <h3 id="dataset-title">NEU-CLS 六类数据</h3>
+      {% set split = training_split_summary() %}
+      {% if split %}
+      <table aria-label="严格划分各类图片数量">
+        <thead><tr><th scope="col">缺陷</th><th scope="col">训练</th><th scope="col">验证</th><th scope="col">测试</th></tr></thead>
+        <tbody>
+        {% for group in split.classes %}
+          <tr><th scope="row">{{ group.name }} <small>{{ group.code }}</small></th><td>{{ group.train }}</td><td>{{ group.val }}</td><td>{{ group.test }}</td></tr>
+        {% endfor %}
+        </tbody>
+        <tfoot><tr><th scope="row">合计</th><td>{{ split.totals.train }}</td><td>{{ split.totals.val }}</td><td>{{ split.totals.test }}</td></tr></tfoot>
+      </table>
+      <small id="batch-plan" data-images="{{ split.totals.train }}">每轮 {{ split.totals.train }} 张，共 {{ split.batches }} 批。每批 {{ split.batch_size }} 张{% if split.tail %}，末批 {{ split.tail }} 张{% endif %}。</small>
+      {% else %}
+      <p>找不到严格划分文件。</p>
+      {% endif %}
+      <details id="epoch-batches" hidden>
+        <summary>查看逐轮批次记录</summary>
+        <table aria-label="每轮实际训练图片数量">
+          <thead><tr><th scope="col">轮次</th><th scope="col">批数</th><th scope="col">图片</th><th scope="col">末批</th></tr></thead>
+          <tbody id="batch-rows"></tbody>
+        </table>
+      </details>
+    </aside>
+  </div>
+  <p id="result" hidden></p>
+</section>
+<script>
+(() => {
+  const panel = document.getElementById('live-training');
+  const byId = id => panel.querySelector('#' + id);
+  const start = byId('start'), state = byId('state'), progress = byId('progress');
+  let feed;
+  let chartKey;
+  const percent = n => (n * 100).toFixed(2) + '%';
+  function chart(key, points, total) {
+    const svg = byId(key), left = 59, right = 491, top = 16, bottom = 210;
+    const f1 = key !== 'loss';
+    const metrics = key === 'loss' ? ['loss','validation_loss'] : key === 'accuracy' ? ['train_accuracy','validation_accuracy'] : ['f1','test_f1'];
+    const values = points.flatMap(p=>metrics.map(field=>p[field])).filter(Number.isFinite);
+    const high = f1 ? 1 : Math.max(.4, Math.ceil(Math.max(0, ...values) * 4) / 4);
+    const low = f1 ? Math.min(.8, Math.floor(Math.min(1, ...values) * 20) / 20) : 0;
+    const x = epoch => left + (epoch - 1) * (right - left) / Math.max(1, total - 1);
+    const y = value => bottom - (value - low) * (bottom - top) / (high - low);
+    function shape(name, properties, text) {
+      const node = document.createElementNS('http://www.w3.org/2000/svg', name);
+      for (const [k, v] of Object.entries(properties)) node.setAttribute(k, v);
+      if (text !== undefined) node.textContent = text;
+      svg.append(node);
+      return node;
+    }
+    svg.replaceChildren();
+    for (let i = 0; i <= 4; i++) {
+      const value = low + (high - low) * i / 4, row = y(value);
+      shape('line', {x1:left,x2:right,y1:row,y2:row,stroke:'#3e3d3b'});
+      shape('text', {x:left-9,y:row+5,'text-anchor':'end',fill:'#c2c0bc','font-size':14},
+        f1 ? Math.round(value * 100) + '%' : value.toFixed(2));
+    }
+    for (let i = 1; i <= total; i++) shape('text',
+      {x:x(i),y:bottom+23,'text-anchor':'middle',fill:'#c2c0bc','font-size':14}, i);
+    shape('text', {x:(left+right)/2,y:255,'text-anchor':'middle',fill:'#c2c0bc','font-size':14}, '训练轮次');
+    if (!points.length) return;
+    const names = key === 'loss' ? ['训练损失','验证损失'] : key === 'accuracy' ? ['训练准确率','验证准确率'] : ['验证 F1','测试 F1'];
+    const series = metrics.map((field,i)=>({field,color:i?'#8ccefb':'#ef4352',dash:i?'6 4':'',name:names[i]}));
+    for (const {field,color,dash,name} of series) {
+      const available = points.filter(p=>Number.isFinite(p[field]));
+      const line = shape('polyline', {points:available.map(p => [x(p.epoch),y(p[field])].join(',')).join(' '),
+        fill:'none',stroke:color,'stroke-width':3});
+      if (dash) line.setAttribute('stroke-dasharray', dash);
+      available.forEach(p => {
+        const dot=shape('circle',{cx:x(p.epoch),cy:y(p[field]),r:4,fill:color});
+        const label=document.createElementNS('http://www.w3.org/2000/svg','title');
+        label.textContent='第 '+p.epoch+' 轮 · '+name+' '+(f1 ? percent(p[field]) : p[field].toFixed(4))+
+          ' · '+p.train_images+' 张 / '+p.batches+' 批 · 末批 '+p.last_batch_images+' 张';
+        dot.append(label);
+      });
+    }
+  }
+  function show(run) {
+    const points = run.points || [], target = run.target || Number(byId('epochs').value);
+    const busy = run.status === 'starting' || ['running','stopping'].includes(run.status);
+    const last = points.at(-1), result = byId('result');
+    if (run.id) {
+      byId('group').value = run.augment ? 'augmented' : 'baseline';
+      byId('epochs').value = String(target);
+      if(run.settings) {
+        for(const [id,key] of [['batch-size','batch_size'],['lr','lr'],['weight-decay','weight_decay'],['optimizer','optimizer']])
+          byId(id).value=run.settings[key];
+      }
+    }
+    for(const id of ['lr','batch-size','weight-decay','optimizer']) byId(id).disabled=busy;
+    byId('stop').hidden=!busy;
+    byId('stop').disabled=run.status==='stopping';
+    byId('resume').hidden=run.status!=='stopped';
+    start.disabled = byId('group').disabled = byId('epochs').disabled = busy;
+    progress.max = target; progress.value = points.length;
+    const nextChartKey = [run.id, target, points.length].join(':');
+    if (nextChartKey !== chartKey) {
+      chart('loss', points, target); chart('f1', points, target); chart('accuracy',points,target);
+      byId('epoch-batches').hidden = !points.length;
+      const rows = points.map(point => {
+        const row = document.createElement('tr');
+        for (const value of [point.epoch, point.batches, point.train_images, point.last_batch_images])
+          row.insertCell().textContent = value;
+        return row;
+      });
+      byId('batch-rows').replaceChildren(...rows);
+      chartKey = nextChartKey;
+    }
+    byId('loss-value').textContent = last ? last.loss.toFixed(4) : '';
+    byId('f1-value').textContent = last ? percent(last.f1) : '';
+    byId('test-f1-value').textContent = last ? percent(last.test_f1) : '';
+    const plan=byId('batch-plan');
+    if(plan) {
+      const images=Number(plan.dataset.images), batchSize=Number(byId('batch-size').value);
+      plan.textContent='每轮 '+images+' 张，共 '+Math.ceil(images/batchSize)+' 批。每批 '+batchSize+' 张，末批 '+(images%batchSize || batchSize)+' 张。';
+    }
+    const batch = run.batch;
+    byId('batch-status').textContent = batch
+      ? '第 '+batch.epoch+' 轮 · 第 '+batch.batch+'/'+batch.batches+' 批 · 本批 '+batch.batch_images+
+        ' 张 · 本轮 '+batch.seen_images+'/'+batch.total_images+' 张'
+      : '启动后显示当前批次的图片数量。';
+    const phase = {starting:'正在启动训练',running:points.length === target ? '正在评估选定权重' :
+      (batch && batch.batch === batch.batches && batch.epoch > points.length ? '正在验证和测试' : '训练中'),
+      stopping:'本轮结束后停止',stopped:'已保存检查点',done:'训练完成',error:'训练中断',idle:'等待启动',replaced:'训练已切换，请刷新页面'};
+    state.textContent = [phase[run.status], run.device, run.id ? points.length+'/'+target+' 轮' : '',run.message].filter(Boolean).join(' · ');
+    result.hidden = !run.test;
+    if (run.test) result.textContent = '本次测试集准确率 '+percent(run.test.accuracy)+' · 宏平均 F1 '+
+      percent(run.test.macro_f1)+' · 选用第 '+run.test.selected_epoch+' 轮权重';
+  }
+  function follow(run) {
+    if (feed) feed.close();
+    show(run);
+    if (!['starting','running','stopping'].includes(run.status)) return;
+    feed = new EventSource('/api/training/'+run.id+'/events');
+    feed.onmessage = event => {
+      const latest=JSON.parse(event.data);
+      show(latest);
+      if (!['starting','running','stopping'].includes(latest.status)) feed.close();
+    };
+    feed.onerror = () => {state.textContent='连接中断，正在重连…';};
+  }
+  byId('controls').addEventListener('submit', async event => {
+    event.preventDefault(); start.disabled=true;
+    state.textContent='正在启动训练…';
+    try {
+      const response=await fetch('/api/training',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({epochs:Number(byId('epochs').value),augment:byId('group').value==='augmented',batch_size:Number(byId('batch-size').value),lr:Number(byId('lr').value),weight_decay:Number(byId('weight-decay').value),optimizer:byId('optimizer').value})});
+      const data=await response.json();
+      if (response.status===409) {follow(await fetch('/api/training').then(r=>r.json()));return;}
+      if (!response.ok) throw new Error(data.error);
+      follow(data);
+    } catch (error) {state.textContent=error.message;start.disabled=false;}
+  });
+  for(const action of ['stop','resume']) byId(action).onclick=async()=>{
+    byId(action).disabled=true;
+    try {
+      const response=await fetch('/api/training/'+action,{method:'POST'}),data=await response.json();
+      if(!response.ok) throw new Error(data.error);
+      follow(data);
+    }catch(error){state.textContent=error.message;}
+    finally{byId(action).disabled=false;}
+  };
+  byId('batch-size').addEventListener('change',() => {
+    const plan=byId('batch-plan');
+    if(plan) {
+      const images=Number(plan.dataset.images),size=Number(byId('batch-size').value);
+      plan.textContent='每轮 '+images+' 张，共 '+Math.ceil(images/size)+' 批。每批 '+size+' 张，末批 '+(images%size || size)+' 张。';
+    }
+  });
+  byId('epochs').addEventListener('change',() => {
+    if (!progress.value) show({status:'idle'});
+  });
+  show({status:'idle'});
+  start.disabled = true;
+  fetch('/api/training').then(r=>r.json()).then(follow).catch(() => {
+    state.textContent='暂时无法读取训练状态。';
+    start.disabled = false;
+  });
+})();
+</script>
+</html>

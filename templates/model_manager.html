@@ -1,0 +1,46 @@
+<section class="card" id="models">
+  <h2>模型管理</h2>
+  <p>每次实验自动保存最佳权重。加载模型后，上传识别将使用选定权重。</p>
+  <button type="button" id="refresh-models">刷新模型列表</button>
+  <p id="model-message" role="status"></p>
+  <div class="model-table"><table>
+    <thead><tr><th>模型</th><th>大小</th><th>测试准确率</th><th>操作</th></tr></thead>
+    <tbody id="model-list"></tbody>
+  </table></div>
+</section>
+<script>
+(() => {
+  const message=document.getElementById('model-message');
+  async function refresh() {
+    try {
+      const data=await fetch('/api/models').then(r=>r.json());
+      document.querySelectorAll('.active-model').forEach(el=>el.textContent='当前模型 '+data.active.name);
+      const rows=data.models.map(model=>{
+        const row=document.createElement('tr');
+        for(const value of [model.name,model.size_mb+' MB',model.metrics ? (model.metrics.accuracy*100).toFixed(2)+'%' : '待评估'])
+          row.insertCell().textContent=value;
+        const actions=row.insertCell(), button=document.createElement('button'), download=document.createElement('a');
+        button.textContent=model.id===data.active.id ? '已加载' : '加载';
+        button.disabled=model.id===data.active.id;
+        button.type='button';
+        button.onclick=async()=>{
+          button.disabled=true;message.textContent='正在加载 '+model.name;
+          try{
+            const response=await fetch('/api/models/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:model.id})});
+            const selected=await response.json();
+            if(!response.ok) throw new Error(selected.error);
+            message.textContent='已加载 '+selected.name;
+            await refresh();
+          }catch(error){message.textContent=error.message;button.disabled=false;}
+        };
+        download.textContent='下载权重';download.href='/api/models/'+model.id+'/download';
+        actions.append(button,document.createTextNode(' '),download);
+        return row;
+      });
+      document.getElementById('model-list').replaceChildren(...rows);
+    } catch(error){message.textContent='模型列表读取失败，请重试。';}
+  }
+  document.getElementById('refresh-models').onclick=refresh;
+  refresh();
+})();
+</script>

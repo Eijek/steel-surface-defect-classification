@@ -1,0 +1,39 @@
+<aside class="app-nav">
+  <strong>钢材缺陷实验</strong>
+  <a href="#dataset">数据管理</a>
+  <a href="#model-config">模型配置</a>
+  <a href="#live-training">训练管理</a>
+  <a href="#models">模型管理</a>
+  <a href="#recognition">推理预测</a>
+  <small id="environment">正在检测运行环境…</small>
+</aside>
+<section class="card" id="dataset">
+  <h2>数据管理</h2>
+  <p>NEU-CLS 原始数据共 1,800 张，六类各 300 张。严格划分采用连续编号留出，并筛除跨集合高相似图。</p>
+  <div class="sample-gallery">
+    {% for code, name in [('Cr','龟裂'),('In','夹杂'),('Pa','斑块'),('PS','麻点'),('RS','轧入氧化皮'),('Sc','划痕')] %}
+    <figure><img src="/api/samples/{{ code }}" alt="{{ name }}训练样例" loading="lazy"><figcaption>{{ name }} {{ code }}</figcaption></figure>
+    {% endfor %}
+  </div>
+  <details><summary>查看训练增强预览</summary>
+    <div class="sample-gallery">
+    {% for code in ['Cr','In','Pa','PS','RS','Sc'] %}
+      <figure><img src="/api/samples/{{ code }}?augmented=1" alt="{{ code }}增强预览" loading="lazy"><figcaption>{{ code }} 翻转与旋转</figcaption></figure>
+    {% endfor %}
+    </div>
+    <p>预览展示固定翻转与 15° 旋转。实际增强组在每次读取训练图时随机翻转并旋转 ±15°。</p>
+  </details>
+</section>
+<section class="card" id="model-config">
+  <h2>模型配置</h2>
+  <p>ResNet18 使用 ImageNet 预训练权重，输入 RGB 128×128，输出六类缺陷评分，训练时微调全部参数。</p>
+  <p id="parameters"></p>
+  <details><summary>查看网络结构</summary><pre id="structure"></pre></details>
+</section>
+<script>
+fetch('/api/environment').then(r=>r.json()).then(data=>{
+  document.getElementById('environment').textContent=data.gpu+' / CUDA '+(data.cuda || '不可用')+' / PyTorch '+data.torch;
+  document.getElementById('parameters').textContent='模型参数量 '+data.parameters.toLocaleString();
+  document.getElementById('structure').textContent=data.structure;
+}).catch(()=>document.getElementById('environment').textContent='运行环境暂不可用');
+</script>
